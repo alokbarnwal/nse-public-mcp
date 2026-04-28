@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:www.nseindia.com)",
+      "WebFetch(domain:en.wikipedia.org)",
+      "WebFetch(domain:www.bseindia.com)",
+      "Bash(py --version)",
+      "Bash(py -3.11 --version)",
+      "Bash(py -3.12 --version)",
+      "Bash(py -3.10 --version)",
+      "Bash(python *)",
+      "Bash(pip install *)"
+    ]
+  }
+}

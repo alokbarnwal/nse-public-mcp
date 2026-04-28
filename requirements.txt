@@ -1,0 +1,10 @@
+yfinance>=0.2.40
+mysql-connector-python>=8.4.0
+python-dotenv>=1.0.1
+tqdm>=4.66.0
+pandas>=2.2.0
+pytz>=2024.1
+requests>=2.32.0
+
+# Test-only
+pytest>=8.0.0
