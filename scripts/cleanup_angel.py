@@ -42,9 +42,9 @@ from config.settings import LOGS_DIR, ROOT
 from db.connection import fetch_all, fetch_one
 
 
-# Same thresholds the pre-flight script uses.
+# daily=500 accommodates recent IPOs whose total listed history is shorter than 1100 sessions.
 THRESHOLDS = {
-    "daily": 1100,
+    "daily": 500,
     "15min": 4500,
     "5min":  7000,
 }
