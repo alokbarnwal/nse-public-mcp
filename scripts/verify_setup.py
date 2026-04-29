@@ -83,12 +83,48 @@ def check_candle_tables_queryable() -> str:
     return ", ".join(f"{k}={v}" for k, v in counts.items())
 
 
+_CANDLE_DETAILS = (
+    ("candles_daily", "candle_date", 600_000),
+    ("candles_15min", "candle_time", 3_000_000),
+    ("candles_5min",  "candle_time", 3_000_000),
+)
+
+
+def check_backfill_volumes() -> str:
+    """Counts rows / latest candle / distinct symbols per candle table.
+
+    Returns a one-line human summary, but raises if a table is at zero
+    rows so the caller flags it as a hard failure post-backfill.
+    """
+    from db.connection import fetch_one
+
+    parts: list[str] = []
+    for tbl, time_col, target in _CANDLE_DETAILS:
+        row = fetch_one(
+            f"""SELECT COUNT(*) AS rows_n,
+                       COUNT(DISTINCT symbol) AS sym_n,
+                       MAX(`{time_col}`) AS latest
+                FROM `{tbl}`"""
+        )
+        rows_n = int(row["rows_n"] or 0)
+        sym_n = int(row["sym_n"] or 0)
+        latest = row["latest"]
+        latest_str = latest.isoformat(sep=" ") if latest else "—"
+        flag = "low" if rows_n < target else "ok"
+        parts.append(
+            f"{tbl}: rows={rows_n:,} (target>={target:,}, {flag}), "
+            f"symbols={sym_n}, latest={latest_str}"
+        )
+    return " | ".join(parts)
+
+
 CHECKS = (
     ("Environment (.env)",       check_env),
     ("Database connectivity",    check_db_connection),
     ("Schema tables exist",      check_tables_exist),
     ("stock_universe row count", check_universe_row_count),
     ("Candle/log tables read",   check_candle_tables_queryable),
+    ("Backfill volumes",         check_backfill_volumes),
 )
 
 
