@@ -26,11 +26,8 @@ from typing import Iterable
 from db.connection import fetch_all, fetch_one
 
 
-# Per-timeframe completeness thresholds (matches the task spec).
-# A stock at >= threshold rows is considered "complete enough" so we can
-# leave it untouched during the Angel backfill.  Lower row counts get
-# topped up.  These numbers are conservative — they purposely under-count
-# the theoretical max so legitimate data with a few gaps still qualifies.
+# Per-timeframe completeness thresholds. A stock at >= threshold rows is
+# considered "complete enough"; lower counts surface as partial in the report.
 THRESHOLDS = {
     "daily": 1100,   # ~5y trading days
     "15min": 4500,   # ~180+ trading days × 25 candles
@@ -152,7 +149,7 @@ def main() -> int:
               f"Partial: {len(s['partial']):>3}  |  Empty: {len(s['empty']):>3}  "
               f"(threshold={THRESHOLDS[tf]})")
     print(line)
-    print("  Backfill plan (Angel will fill gaps):")
+    print("  Backfill plan:")
     for tf in ("daily", "15min", "5min"):
         print(f"    {tf:<6}: {_action_for(tf, summaries[tf])}")
     print(line)
