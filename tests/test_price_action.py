@@ -464,3 +464,87 @@ def test_volume_profile_75_slots_intraday():
     # Every percentile_rank in [0, 100]
     for r in out:
         assert 0.0 <= r["percentile_rank"] <= 100.0
+
+
+# --------------------------------------------------------------------------- #
+# 15. upsert idempotency + NaN→None coercion
+# --------------------------------------------------------------------------- #
+
+def test_upsert_zones_converts_nan_and_idempotent():
+    """Compute → upsert ×2 must produce identical row tuples; NaN coerced."""
+    import math
+
+    from price_action import persist as persist_mod
+    from price_action.compute import compute_demand_supply_zones
+
+    rows_data = [
+        (110.0, 110.0,  99.0, 100.0),
+        (100.0, 101.0,  98.0, 100.0),
+        (100.0, 102.0,  99.0, 101.0),
+        (101.0, 102.0, 100.0, 100.0),
+        (100.0, 111.0,  99.0, 110.0),
+        (110.0, 111.0, 109.0, 110.0),
+    ]
+    df = _ohlcv_df(rows_data)
+    zones = compute_demand_supply_zones(df, lookback=200)
+    assert len(zones) >= 1
+
+    captured: list[list[tuple]] = []
+
+    def fake_bulk_upsert(*, table, columns, rows, update_columns,
+                        batch_size=1000):
+        captured.append(list(rows))
+        return len(rows)
+
+    with patch.object(persist_mod, "bulk_upsert", side_effect=fake_bulk_upsert):
+        persist_mod.upsert_demand_supply_zones("RELIANCE", "daily", zones)
+        persist_mod.upsert_demand_supply_zones("RELIANCE", "daily", zones)
+
+    assert len(captured) == 2
+    rows1, rows2 = captured
+    assert rows1 == rows2, "same input → identical row tuples on both calls"
+
+    for row in rows1:
+        for cell in row:
+            if isinstance(cell, float):
+                assert not math.isnan(cell), "NaN leaked into the SQL row tuple"
+
+
+def test_upsert_handles_nan_in_input_dict():
+    """Direct test of NaN→None coercion: a NaN inside an input row dict must
+    become None in the persisted tuple, not float('nan')."""
+    import math
+
+    from price_action import persist as persist_mod
+
+    captured: list[list[tuple]] = []
+
+    def fake_bulk_upsert(*, table, columns, rows, update_columns,
+                        batch_size=1000):
+        captured.append(list(rows))
+        return len(rows)
+
+    fib_input = [{
+        "direction": "UP",
+        "swing_high": 110.0,
+        "swing_low": 90.0,
+        "swing_high_time": _dt.datetime(2024, 6, 1, 9, 15),
+        "swing_low_time": _dt.datetime(2024, 5, 1, 9, 15),
+        "level_236": 105.28,
+        "level_382": 102.36,
+        "level_500": 100.0,
+        "level_618": float("nan"),  # explicit NaN — must become None
+        "level_786": 84.28,
+    }]
+
+    with patch.object(persist_mod, "bulk_upsert", side_effect=fake_bulk_upsert):
+        persist_mod.upsert_fibonacci_levels("RELIANCE", "daily", fib_input)
+
+    assert len(captured) == 1
+    persisted = captured[0][0]
+    # All cells: no float('nan') survived.
+    for cell in persisted:
+        if isinstance(cell, float):
+            assert not math.isnan(cell)
+    # level_618 specifically must be None.
+    assert None in persisted
