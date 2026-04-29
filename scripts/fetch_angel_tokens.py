@@ -58,16 +58,18 @@ def _download_master() -> list[dict]:
 def _filter_nse_equity(instruments: list[dict]) -> list[dict]:
     """Keep NSE cash-segment equity rows.
 
-    Angel's master uses ``exch_seg=NSE`` for the entire NSE cash market,
-    so we additionally filter on the ``-EQ`` suffix in the symbol field
-    which is how Angel tags equity (vs ETF / SME / index futures etc).
+    Angel's master uses ``exch_seg=NSE`` for the entire NSE cash market.
+    Equity instruments are tagged with one of two suffixes in the symbol
+    field: ``-EQ`` (rolling segment) or ``-BE`` (trade-to-trade segment).
+    A handful of our universe stocks (e.g. SCHNEIDER) trade only in the
+    BE segment, so we accept both.
     """
     out = []
     for rec in instruments:
         if rec.get("exch_seg") != "NSE":
             continue
         sym = (rec.get("symbol") or "").strip().upper()
-        if not sym.endswith("-EQ"):
+        if not (sym.endswith("-EQ") or sym.endswith("-BE")):
             continue
         if not (rec.get("token") or "").strip():
             continue
@@ -109,8 +111,12 @@ def _universe_from_db() -> list[tuple[str, str]]:
 def _match_one(symbol: str, company_name: str,
                by_symbol: dict[str, dict],
                by_name: dict[str, dict]) -> dict | None:
-    # Primary: exact "<SYMBOL>-EQ" match.
+    # Primary: exact "<SYMBOL>-EQ" (rolling segment).
     rec = by_symbol.get(f"{symbol}-EQ")
+    if rec:
+        return rec
+    # Secondary: trade-to-trade segment.
+    rec = by_symbol.get(f"{symbol}-BE")
     if rec:
         return rec
     # Fallback: Angel's "name" column matches the company name uppercased.
