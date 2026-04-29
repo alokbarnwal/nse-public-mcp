@@ -16,9 +16,12 @@ CREATE TABLE IF NOT EXISTS support_resistance (
     last_tested DATETIME NULL,
     status VARCHAR(10) NULL,                -- ACTIVE / BROKEN; NULL for pivots
     created_at DATETIME NOT NULL,
-    UNIQUE KEY uq_sr (symbol, timeframe, level_type),
+    UNIQUE KEY uq_sr (symbol, timeframe, level_type, price),
     INDEX idx_sr_symbol_tf (symbol, timeframe)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- NB: persist uses DELETE-then-INSERT in one transaction so each run replaces
+-- the entire (symbol, timeframe) set — pivot prices shifting day-to-day and
+-- variable historical-level counts both work cleanly under that model.
 
 -- 2. Demand / supply zones (DBR / RBR / RBD / DBD bases)
 CREATE TABLE IF NOT EXISTS demand_supply_zones (
