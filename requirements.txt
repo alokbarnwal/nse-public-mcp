@@ -6,9 +6,5 @@ pandas>=2.2.0
 pytz>=2024.1
 requests>=2.32.0
 
-# Temporary — used only by the one-time Angel-One backfill
-# (data/angel_fetcher.py + data/angel_backfill.py). Removed by
-# scripts/cleanup_angel.py once backfill is verified.
-
 # Test-only
 pytest>=8.0.0
