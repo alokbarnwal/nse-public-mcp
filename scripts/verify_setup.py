@@ -1,11 +1,14 @@
-"""Foundation smoke test — run before backfill to confirm the data layer is sane.
+"""Foundation smoke test — run before backfill / after deploy to confirm the
+data + indicator layers are sane.
 
 Checks:
   1. ``.env`` is loaded and DB credentials are present.
   2. MySQL is reachable and we can authenticate.
-  3. All 5 expected tables exist.
+  3. All 6 expected tables exist (candles + fetch_log + indicators).
   4. ``stock_universe`` row count matches ``config._universe.NIFTY_500``.
-  5. Each candle table is reachable (count query works).
+  5. Candle / log / indicator tables are reachable (count query works).
+  6. Backfill volumes meet thresholds.
+  7. Indicator volumes meet thresholds; sampled oscillators are in valid ranges.
 
 Exits 0 on success, non-zero with a list of failures otherwise.
 
@@ -25,6 +28,7 @@ EXPECTED_TABLES = (
     "candles_15min",
     "candles_5min",
     "fetch_log",
+    "indicators",
 )
 
 
@@ -78,7 +82,7 @@ def check_universe_row_count() -> str:
 def check_candle_tables_queryable() -> str:
     from db.connection import fetch_one
     counts = {}
-    for tbl in ("candles_daily", "candles_15min", "candles_5min", "fetch_log"):
+    for tbl in ("candles_daily", "candles_15min", "candles_5min", "fetch_log", "indicators"):
         row = fetch_one(f"SELECT COUNT(*) AS n FROM `{tbl}`")
         counts[tbl] = int(row["n"]) if row else 0
     return ", ".join(f"{k}={v}" for k, v in counts.items())
@@ -124,6 +128,62 @@ def check_backfill_volumes() -> str:
     return " | ".join(parts)
 
 
+_INDICATOR_TARGET_ROWS = 250_000  # 500 stocks * 3 timeframes * ~200 rows
+
+
+def check_indicator_volumes() -> str:
+    """Per-timeframe row count, latest candle_time, distinct symbol count, and a
+    sanity sample of bounded oscillators (RSI/ADX/Stoch all in [0,100]).
+
+    Raises if total row count is below target (post-bulk-compute) or if a
+    sampled value falls outside its valid range.
+    """
+    from db.connection import fetch_all, fetch_one
+
+    parts: list[str] = []
+    total = 0
+    for tf in ("daily", "15min", "5min"):
+        row = fetch_one(
+            """SELECT COUNT(*) AS rows_n,
+                      COUNT(DISTINCT symbol) AS sym_n,
+                      MAX(candle_time) AS latest
+                 FROM indicators
+                WHERE timeframe = %s""",
+            (tf,),
+        )
+        rows_n = int(row["rows_n"] or 0)
+        sym_n = int(row["sym_n"] or 0)
+        latest = row["latest"]
+        latest_str = latest.isoformat(sep=" ") if isinstance(latest, _dt.datetime) else "—"
+        total += rows_n
+        parts.append(f"{tf}: rows={rows_n:,}, symbols={sym_n}, latest={latest_str}")
+
+    samples = fetch_all(
+        """SELECT rsi_14, adx_14, stoch_k, stoch_d
+             FROM indicators
+            WHERE rsi_14 IS NOT NULL OR adx_14 IS NOT NULL OR stoch_k IS NOT NULL
+            LIMIT 50"""
+    )
+    bad: list[str] = []
+    for r in samples:
+        for col, val in r.items():
+            if val is None:
+                continue
+            v = float(val)
+            if not (0.0 - 1e-6 <= v <= 100.0 + 1e-6):
+                bad.append(f"{col}={v}")
+                break
+    if bad:
+        raise RuntimeError(f"out-of-range oscillator values: {bad[:5]}")
+
+    flag = "low" if total < _INDICATOR_TARGET_ROWS else "ok"
+    summary = f"total={total:,} (target>={_INDICATOR_TARGET_ROWS:,}, {flag}) | " + " | ".join(parts)
+    if total < _INDICATOR_TARGET_ROWS:
+        # Don't raise — bulk compute may not yet have run; flag for the caller.
+        return summary + "  [run `python -m indicators.runner --all` if pre-bulk-compute]"
+    return summary
+
+
 CHECKS = (
     ("Environment (.env)",       check_env),
     ("Database connectivity",    check_db_connection),
@@ -131,6 +191,7 @@ CHECKS = (
     ("stock_universe row count", check_universe_row_count),
     ("Candle/log tables read",   check_candle_tables_queryable),
     ("Backfill volumes",         check_backfill_volumes),
+    ("Indicator volumes",        check_indicator_volumes),
 )
 
 

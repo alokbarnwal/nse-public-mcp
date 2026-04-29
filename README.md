@@ -1,7 +1,7 @@
 # nse-public-mcp
 
 Public MCP server providing Indian stock-market analysis (Nifty 500) via yfinance.
-Status: **Week 1 — data layer only.** MCP server lands in Week 4.
+Status: **Week 2 — data layer + technical indicators.** MCP server lands in Week 4.
 
 ## Local setup
 
@@ -53,6 +53,7 @@ SQL
 
 ```bash
 mysql -u nse_writer -p nse_public < db/schema.sql
+mysql -u nse_writer -p nse_public < db/schema_indicators.sql
 ```
 
 ### 4. Install dependencies
@@ -105,6 +106,19 @@ If anything fails, the failure list is written to `backfill_failures_<timeframe>
 python -m data.backfill --timeframe 15min --resume
 ```
 
+### 8b. Bulk-compute indicators (long-running, use screen/tmux)
+
+After the candle backfill completes, populate the `indicators` table for all 500 stocks across all 3 timeframes:
+
+```bash
+screen -S indicators
+source .venv/bin/activate
+python -m indicators.runner --all
+# Ctrl-A D to detach
+```
+
+Expected runtime: ~30–45 min. Idempotent — safe to re-run if interrupted.
+
 ### 9. Install crontab
 
 ```bash
@@ -114,13 +128,20 @@ crontab -e
 Add:
 
 ```cron
-# nse-public-mcp data updaters
+# nse-public-mcp candle updaters
 */5  9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_5min  >> logs/cron_5min.log 2>&1
 */15 9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_15min >> logs/cron_15min.log 2>&1
 0    18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_daily >> logs/cron_daily.log 2>&1
+
+# nse-public-mcp indicator updaters (each runs after the matching candle fetch)
+30       18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_daily >> logs/indicators_daily.log 2>&1
+20,35,50 9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
+5        16   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
+2-57/5   9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_5min  >> logs/indicators_5min.log 2>&1
 ```
 
 > Cron times are server-local. Verify the server is on IST (`timedatectl`) — if not, shift the hour ranges.
+> The 5-min indicator cron is offset to `2-57/5` so it runs ~2 minutes after `cron_5min` and never reads stale candles.
 
 ### 10. Verification
 
@@ -163,7 +184,8 @@ See [PROJECT.md](PROJECT.md) for architecture and data-flow diagram.
 config/      # settings, stock universe, holiday calendar
 data/        # yfinance fetcher, backfill CLI, shared upsert helpers
 db/          # schema and pooled connection
-jobs/        # cron entrypoints (5min, 15min, daily)
+indicators/  # technical indicator compute, persist, runner
+jobs/        # cron entrypoints (candles + indicators, per timeframe)
 tests/       # mocked unit tests
 logs/        # gitignored runtime logs
 ```
