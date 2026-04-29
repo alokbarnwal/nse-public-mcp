@@ -15,6 +15,7 @@ Usage::
 
 from __future__ import annotations
 
+import datetime as _dt
 import sys
 from typing import Callable
 
@@ -109,7 +110,12 @@ def check_backfill_volumes() -> str:
         rows_n = int(row["rows_n"] or 0)
         sym_n = int(row["sym_n"] or 0)
         latest = row["latest"]
-        latest_str = latest.isoformat(sep=" ") if latest else "—"
+        if isinstance(latest, _dt.datetime):
+            latest_str = latest.isoformat(sep=" ")
+        elif isinstance(latest, _dt.date):
+            latest_str = latest.isoformat()
+        else:
+            latest_str = "—"
         flag = "low" if rows_n < target else "ok"
         parts.append(
             f"{tbl}: rows={rows_n:,} (target>={target:,}, {flag}), "
