@@ -9,8 +9,6 @@ requests>=2.32.0
 # Temporary — used only by the one-time Angel-One backfill
 # (data/angel_fetcher.py + data/angel_backfill.py). Removed by
 # scripts/cleanup_angel.py once backfill is verified.
-smartapi-python>=1.5.0
-pyotp>=2.9.0
 
 # Test-only
 pytest>=8.0.0
