@@ -112,8 +112,8 @@ After the candle backfill completes, populate the `indicators` table for all 500
 
 ```bash
 screen -S indicators
-source .venv/bin/activate
-python -m indicators.runner --all
+cd /home/ubuntu/nse-public-mcp
+python3 -m indicators.runner --all
 # Ctrl-A D to detach
 ```
 
@@ -134,10 +134,10 @@ Add:
 0    18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_daily >> logs/cron_daily.log 2>&1
 
 # nse-public-mcp indicator updaters (each runs after the matching candle fetch)
-30       18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_daily >> logs/indicators_daily.log 2>&1
-20,35,50 9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
-5        16   * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
-2-57/5   9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /home/ubuntu/nse-public-mcp/.venv/bin/python -m jobs.cron_indicators_5min  >> logs/indicators_5min.log 2>&1
+30       18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_daily >> logs/indicators_daily.log 2>&1
+20,35,50 9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
+5        16   * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
+2-57/5   9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_5min  >> logs/indicators_5min.log 2>&1
 ```
 
 > Cron times are server-local. Verify the server is on IST (`timedatectl`) — if not, shift the hour ranges.
