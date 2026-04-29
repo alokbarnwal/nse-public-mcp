@@ -3,6 +3,7 @@ mysql-connector-python>=8.4.0
 python-dotenv>=1.0.1
 tqdm>=4.66.0
 pandas>=2.2.0
+pandas-ta-classic>=0.3.14
 pytz>=2024.1
 requests>=2.32.0
 
