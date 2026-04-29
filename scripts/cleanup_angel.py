@@ -42,9 +42,10 @@ from config.settings import LOGS_DIR, ROOT
 from db.connection import fetch_all, fetch_one
 
 
-# daily=500 accommodates recent IPOs whose total listed history is shorter than 1100 sessions.
+# daily=50 accommodates the long tail of recent IPOs whose total listed history
+# is short — daily completeness is dominated by listing date, not backfill quality.
 THRESHOLDS = {
-    "daily": 500,
+    "daily": 50,
     "15min": 4500,
     "5min":  7000,
 }
