@@ -196,3 +196,271 @@ def test_gap_below_threshold_not_emitted():
     df["date"] = pd.to_datetime(df["date"])
     df = df.set_index("date")
     assert compute_gaps(df, min_gap_pct=0.5) == []
+
+
+# --------------------------------------------------------------------------- #
+# Helpers for heavy-feature tests
+# --------------------------------------------------------------------------- #
+
+def _ohlcv_df(rows: list[tuple], freq: str = "D",
+              start: str = "2024-01-01") -> pd.DataFrame:
+    """Build a DataFrame from ``[(open, high, low, close), ...]`` tuples."""
+    idx = pd.date_range(start, periods=len(rows), freq=freq)
+    return pd.DataFrame(
+        {
+            "open":   [r[0] for r in rows],
+            "high":   [r[1] for r in rows],
+            "low":    [r[2] for r in rows],
+            "close":  [r[3] for r in rows],
+            "volume": [r[4] if len(r) > 4 else 1000 for r in rows],
+        },
+        index=idx,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 3. DBR demand zone detected
+# --------------------------------------------------------------------------- #
+
+def test_demand_zone_dbr_pattern_detected():
+    from price_action.compute import compute_demand_supply_zones
+
+    rows = [
+        # day 0: leg DOWN — body 10, range 11, ratio 0.91
+        (110.0, 110.0,  99.0, 100.0),
+        # days 1-3: bases — body small relative to range
+        (100.0, 101.0,  98.0, 100.0),
+        (100.0, 102.0,  99.0, 101.0),
+        (101.0, 102.0, 100.0, 100.0),
+        # day 4: leg UP — body 10, range 12, ratio 0.83
+        (100.0, 111.0,  99.0, 110.0),
+        # post days: stay above zone, no break
+        (110.0, 111.0, 109.0, 110.0),
+        (110.0, 111.0, 109.0, 110.0),
+        (110.0, 111.0, 109.0, 110.0),
+    ]
+    df = _ohlcv_df(rows)
+    out = compute_demand_supply_zones(df, lookback=200)
+    demand = [z for z in out if z["zone_type"] == "DEMAND"]
+    assert len(demand) == 1
+    z = demand[0]
+    assert z["pattern"] == "DBR"
+    # Base lows: 98, 99, 100 → price_low = 98
+    assert z["price_low"] == pytest.approx(98.0)
+    # Base highs: 101, 102, 102 → price_high = 102
+    assert z["price_high"] == pytest.approx(102.0)
+    assert z["status"] == "ACTIVE"
+
+
+# --------------------------------------------------------------------------- #
+# 4. Supply zone marks BROKEN when close breaks high
+# --------------------------------------------------------------------------- #
+
+def test_supply_zone_marks_broken_when_close_breaks_high():
+    from price_action.compute import compute_demand_supply_zones
+
+    rows = [
+        # day 0: leg DOWN
+        (100.0, 101.0, 90.0, 91.0),
+        # days 1-3: bases
+        ( 91.0,  92.0, 90.0, 91.0),
+        ( 91.0,  93.0, 90.0, 92.0),
+        ( 92.0,  93.0, 91.0, 91.0),
+        # day 4: leg DOWN → DBD → SUPPLY zone (price_low=90, price_high=93)
+        ( 91.0,  92.0, 80.0, 81.0),
+        # day 5: close=94 > price_high=93 → break supply
+        ( 82.0,  95.0, 81.0, 94.0),
+    ]
+    df = _ohlcv_df(rows)
+    out = compute_demand_supply_zones(df, lookback=200)
+    supply = [z for z in out if z["zone_type"] == "SUPPLY"]
+    assert len(supply) == 1
+    assert supply[0]["pattern"] == "DBD"
+    assert supply[0]["status"] == "BROKEN"
+
+
+# --------------------------------------------------------------------------- #
+# 5. Zone location thirds
+# --------------------------------------------------------------------------- #
+
+def test_zone_location_thirds():
+    from price_action.compute import _classify_zone_location
+
+    n = 100
+    closes = np.full(n, 100.0)
+    highs = np.full(n, 100.0)
+    lows = np.full(n, 100.0)
+    highs[10] = 150.0  # establishes upper bound of trailing range
+    lows[20] = 50.0    # establishes lower bound
+
+    df = pd.DataFrame(
+        {"open": closes, "high": highs, "low": lows, "close": closes,
+         "volume": 1000},
+        index=pd.date_range("2024-01-01", periods=n, freq="D"),
+    )
+
+    # Range [50, 150] → thirds at 83.33 and 116.67
+    assert _classify_zone_location(60.0, df, lookback=100) == "WHOLESALE"
+    assert _classify_zone_location(100.0, df, lookback=100) == "FAIR"
+    assert _classify_zone_location(140.0, df, lookback=100) == "RETAIL"
+
+
+# --------------------------------------------------------------------------- #
+# 6. Hammer candle pattern detected
+# --------------------------------------------------------------------------- #
+
+def test_candle_pattern_hammer_detected():
+    from price_action.compute import compute_candle_patterns
+
+    rows = [
+        # 5 prior bars trending DOWN — establishes the "after a downtrend" context
+        (110.0, 110.5, 109.5, 110.0),
+        (108.0, 108.5, 107.5, 108.0),
+        (106.0, 106.5, 105.5, 106.0),
+        (104.0, 104.5, 103.5, 104.0),
+        (102.0, 102.5, 101.5, 102.0),
+        # bar 5: classic hammer — long lower wick, no upper wick, close just above open
+        (100.0, 100.5,  92.0, 100.5),
+    ]
+    df = _ohlcv_df(rows)
+    out = compute_candle_patterns(df)
+    hammer_rows = [r for r in out if r["pattern_name"] == "HAMMER"]
+    assert len(hammer_rows) == 1
+    assert hammer_rows[0]["direction"] == "BULLISH"
+
+
+# --------------------------------------------------------------------------- #
+# 7. at_zone flag tracks zone overlap
+# --------------------------------------------------------------------------- #
+
+def test_candle_pattern_at_zone_flag():
+    from price_action.compute import compute_candle_patterns
+
+    rows = [
+        (110.0, 110.5, 109.5, 110.0),
+        (108.0, 108.5, 107.5, 108.0),
+        (106.0, 106.5, 105.5, 106.0),
+        (104.0, 104.5, 103.5, 104.0),
+        (102.0, 102.5, 101.5, 102.0),
+        (100.0, 100.5,  92.0, 100.5),  # hammer at price ~100
+    ]
+    df = _ohlcv_df(rows)
+
+    overlapping = [{"zone_type": "DEMAND", "price_low":  99.0,
+                    "price_high": 101.0, "status": "ACTIVE"}]
+    out_overlap = compute_candle_patterns(df, zones=overlapping)
+    hammer_overlap = [r for r in out_overlap if r["pattern_name"] == "HAMMER"][0]
+    assert hammer_overlap["at_zone"] is True
+
+    far_away = [{"zone_type": "DEMAND", "price_low": 50.0,
+                 "price_high": 60.0, "status": "ACTIVE"}]
+    out_far = compute_candle_patterns(df, zones=far_away)
+    hammer_far = [r for r in out_far if r["pattern_name"] == "HAMMER"][0]
+    assert hammer_far["at_zone"] is False
+
+
+# --------------------------------------------------------------------------- #
+# 8. volume_backed threshold (1.5× 20-bar avg)
+# --------------------------------------------------------------------------- #
+
+def test_candle_pattern_volume_backed_threshold():
+    from price_action.compute import compute_candle_patterns
+
+    base = [(110.0, 110.5, 109.5, 110.0, 1000),
+            (108.0, 108.5, 107.5, 108.0, 1000),
+            (106.0, 106.5, 105.5, 106.0, 1000),
+            (104.0, 104.5, 103.5, 104.0, 1000),
+            (102.0, 102.5, 101.5, 102.0, 1000)]
+
+    # High-volume hammer — vol = 2× avg → backed=True
+    high_vol = base + [(100.0, 100.5, 92.0, 100.5, 2000)]
+    df_high = _ohlcv_df(high_vol)
+    backed = [r for r in compute_candle_patterns(df_high)
+              if r["pattern_name"] == "HAMMER"][0]
+    assert backed["volume_backed"] is True
+
+    # Same-volume hammer — vol = 1× avg → backed=False
+    low_vol = base + [(100.0, 100.5, 92.0, 100.5, 1000)]
+    df_low = _ohlcv_df(low_vol)
+    not_backed = [r for r in compute_candle_patterns(df_low)
+                  if r["pattern_name"] == "HAMMER"][0]
+    assert not_backed["volume_backed"] is False
+
+
+# --------------------------------------------------------------------------- #
+# 9. Double-top detected from two near-equal peaks
+# --------------------------------------------------------------------------- #
+
+def test_chart_pattern_double_top_detected():
+    from price_action.compute import compute_chart_patterns
+
+    df = _flat_df(n=60, price=100.0)
+    df = _inject_swing(df, idx=15, peak=110.0)
+    df = _inject_swing(df, idx=40, peak=110.5)  # within 1% of 110
+
+    out = compute_chart_patterns(df)
+    double_tops = [r for r in out if r["pattern_name"] == "DOUBLE_TOP"]
+    assert len(double_tops) >= 1
+    dt = double_tops[0]
+    assert dt["direction"] == "BEARISH"
+    # target is below the trough (measured-move below the neckline)
+    assert dt["target"] is not None and dt["target"] < 100.0
+
+
+# --------------------------------------------------------------------------- #
+# 12. Breakout requires volume confirmation
+# --------------------------------------------------------------------------- #
+
+def test_breakout_requires_volume_confirmation():
+    from price_action.compute import compute_breakouts
+
+    # 25 bars below level=105, then a close above it
+    n = 25
+    rows = [(100.0, 100.5,  99.5, 100.0, 1000)] * (n - 1)
+    levels = [{"level_type": "HISTORICAL_R", "price": 105.0}]
+
+    # Confirmed breakout: close above level, volume = 2× avg
+    rows_conf = rows + [(100.0, 106.5, 99.5, 106.0, 2000)]
+    df_conf = _ohlcv_df(rows_conf)
+    out_conf = compute_breakouts(df_conf, levels, vol_mult=1.5)
+    assert len(out_conf) == 1
+    assert out_conf[0]["breakout_type"] == "RESISTANCE_BREAK"
+
+    # Same close, volume 0.8× avg → NOT emitted
+    rows_thin = rows + [(100.0, 106.5, 99.5, 106.0, 800)]
+    df_thin = _ohlcv_df(rows_thin)
+    out_thin = compute_breakouts(df_thin, levels, vol_mult=1.5)
+    assert out_thin == []
+
+
+# --------------------------------------------------------------------------- #
+# 14. Volume profile: 75 distinct slots for 5min
+# --------------------------------------------------------------------------- #
+
+def test_volume_profile_75_slots_intraday():
+    from price_action.compute import compute_volume_profile
+
+    base = _dt.datetime(2024, 1, 1, 9, 15)
+    # 3 trading days × 75 5-min slots/day = 225 rows (enough for distinct-slot test;
+    # we don't need the full 60d for this assertion)
+    rows = []
+    for d in range(3):
+        # skip weekends (2024-01-06 Sat, 2024-01-07 Sun)
+        day_offset = d
+        if d >= 5:
+            day_offset += 2
+        for slot in range(75):
+            ts = base + _dt.timedelta(days=day_offset, minutes=5 * slot)
+            # vary volume with slot index so percentile_rank is non-trivial
+            rows.append((ts, 100.0, 100.5, 99.5, 100.0, 1000 + slot * 10))
+    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "volume"])
+    df = df.set_index("ts")
+
+    out = compute_volume_profile(df, timeframe="5min", sample_days=60)
+    assert len(out) == 75
+    # All slots distinct
+    slots = [r["time_slot"] for r in out]
+    assert len(set(slots)) == 75
+    # Every percentile_rank in [0, 100]
+    for r in out:
+        assert 0.0 <= r["percentile_rank"] <= 100.0
