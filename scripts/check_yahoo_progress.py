@@ -19,6 +19,7 @@ This script is purely diagnostic — it never writes to the database.
 
 from __future__ import annotations
 
+import datetime as _dt
 import sys
 from typing import Iterable
 
@@ -72,7 +73,12 @@ def _per_symbol_counts(timeframe: str) -> dict[str, tuple[int, str | None]]:
     out: dict[str, tuple[int, str | None]] = {}
     for r in rows:
         latest = r["latest"]
-        latest_str = latest.isoformat(sep=" ") if latest else None
+        if isinstance(latest, _dt.datetime):
+            latest_str: str | None = latest.isoformat(sep=" ")
+        elif isinstance(latest, _dt.date):
+            latest_str = latest.isoformat()
+        else:
+            latest_str = None
         out[r["symbol"]] = (int(r["n"]), latest_str)
     return out
 
