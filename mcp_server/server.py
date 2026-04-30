@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 HOST = "0.0.0.0"
 PORT = 8089
+BASE_URL = "https://stockmcp.alokbarnwal.com"
 
 mcp = FastMCP(name="nse-public-mcp")
 
@@ -115,6 +116,44 @@ def screen_stocks(filters: dict) -> dict:
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok", "service": "nse-public-mcp"})
+
+
+# ---------------------------------------------------------------------------
+# OAuth discovery stubs — Claude.ai connector handshake
+# No real auth enforced; /mcp is publicly accessible (read-only DB).
+# ---------------------------------------------------------------------------
+
+@mcp.custom_route("/.well-known/oauth-protected-resource", methods=["GET"])
+async def oauth_protected_resource(_: Request) -> JSONResponse:
+    return JSONResponse({
+        "resource": BASE_URL,
+        "bearer_methods_supported": ["query"],
+    })
+
+
+@mcp.custom_route("/.well-known/oauth-authorization-server", methods=["GET"])
+async def oauth_authorization_server(_: Request) -> JSONResponse:
+    return JSONResponse({
+        "issuer": BASE_URL,
+        "token_endpoint": f"{BASE_URL}/token",
+        "response_types_supported": ["token"],
+    })
+
+
+@mcp.custom_route("/register", methods=["POST"])
+async def register(_: Request) -> JSONResponse:
+    return JSONResponse({
+        "client_id": "nse-public-mcp-client",
+        "token_endpoint": f"{BASE_URL}/token",
+    })
+
+
+@mcp.custom_route("/token", methods=["POST"])
+async def token(_: Request) -> JSONResponse:
+    return JSONResponse({
+        "access_token": "public-readonly",
+        "token_type": "bearer",
+    })
 
 
 def main() -> None:
