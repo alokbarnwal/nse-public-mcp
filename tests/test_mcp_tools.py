@@ -15,12 +15,16 @@ from unittest.mock import patch
 import pytest
 
 from mcp_server.helpers import DISCLAIMER
+from mcp_server.tools import compare as compare_tool
 from mcp_server.tools import fibonacci as fibonacci_tool
 from mcp_server.tools import indicators as indicators_tool
 from mcp_server.tools import levels as levels_tool
+from mcp_server.tools import market as market_tool
 from mcp_server.tools import ohlc as ohlc_tool
 from mcp_server.tools import patterns as patterns_tool
 from mcp_server.tools import quote as quote_tool
+from mcp_server.tools import screener as screener_tool
+from mcp_server.tools import volume as volume_tool
 from mcp_server.tools import zones as zones_tool
 
 
@@ -405,4 +409,273 @@ def test_fibonacci_invalid_symbol_returns_error():
         out = fibonacci_tool.get_fibonacci_levels("???", "daily")
     assert out["error"] == "Symbol not found"
     assert out["symbol"] == "???"
+    assert out["disclaimer"] == DISCLAIMER
+
+
+# --------------------------------------------------------------------------- #
+# get_volume_analysis (Week 4C)
+# --------------------------------------------------------------------------- #
+
+def test_volume_analysis_valid_composes_three_sources():
+    vp = [
+        {"time_slot": _dt.time(9, 15),  "avg_volume": 5_000_000, "percentile_rank": D("99.5")},
+        {"time_slot": _dt.time(15, 25), "avg_volume": 4_200_000, "percentile_rank": D("95.0")},
+        {"time_slot": _dt.time(11, 30), "avg_volume": 1_500_000, "percentile_rank": D("70.0")},
+    ]
+    # 21 OBV rows: latest=1100, 20-back=1000 → +10%
+    obv = [
+        {"candle_time": _dt.datetime(2026, 4, 30) - _dt.timedelta(days=i),
+         "obv": 1100 - i * 5}
+        for i in range(21)
+    ]
+    daily = [
+        {"candle_date": _dt.date(2026, 4, 30) - _dt.timedelta(days=i),
+         "volume": 2_000_000 if i == 0 else 1_000_000}
+        for i in range(21)
+    ]
+
+    def fetch_all_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM volume_profile" in s:
+            return vp
+        if "FROM indicators" in s and "obv IS NOT NULL" in s:
+            return obv
+        if "FROM candles_daily" in s:
+            return daily
+        return []
+
+    with patch.object(volume_tool, "symbol_exists", return_value=True), \
+         patch.object(volume_tool, "fetch_all", side_effect=fetch_all_mock):
+        out = volume_tool.get_volume_analysis("reliance")
+
+    assert out["symbol"] == "RELIANCE"
+    assert len(out["volume_hotspots"]) == 3
+    assert out["peak_slot"]["time_slot"] == "09:15:00"
+    assert out["peak_slot"]["avg_volume"] == 5_000_000
+    assert out["obv_latest"]["value"] == 1100
+    assert out["obv_latest"]["change_20d_pct"] == pytest.approx(10.0, rel=1e-3)
+    # today_volume_ratio = 2_000_000 / 1_000_000 = 2.0
+    assert out["today_volume_ratio"] == pytest.approx(2.0)
+    assert out["disclaimer"] == DISCLAIMER
+
+
+def test_volume_analysis_invalid_symbol_returns_error():
+    with patch.object(volume_tool, "symbol_exists", return_value=False):
+        out = volume_tool.get_volume_analysis("nope")
+    assert out["error"] == "Symbol not found"
+    assert out["symbol"] == "nope"
+    assert out["disclaimer"] == DISCLAIMER
+
+
+# --------------------------------------------------------------------------- #
+# get_market_overview (Week 4C)
+# --------------------------------------------------------------------------- #
+
+def test_market_overview_returns_expected_structure():
+    quotes = [
+        {"symbol": "AAA", "last_price": D("105.0"), "last_time": _dt.datetime(2026, 4, 30, 15, 25), "day_volume": 1_000_000},
+        {"symbol": "BBB", "last_price": D("95.0"),  "last_time": _dt.datetime(2026, 4, 30, 15, 25), "day_volume": 5_000_000},
+        {"symbol": "CCC", "last_price": D("100.0"), "last_time": _dt.datetime(2026, 4, 30, 15, 25), "day_volume": 200_000},
+    ]
+    daily = [
+        {"symbol": "AAA", "candle_date": _dt.date(2026, 4, 30), "close": D("105.0")},
+        {"symbol": "AAA", "candle_date": _dt.date(2026, 4, 29), "close": D("100.0")},
+        {"symbol": "BBB", "candle_date": _dt.date(2026, 4, 29), "close": D("100.0")},
+        {"symbol": "CCC", "candle_date": _dt.date(2026, 4, 29), "close": D("100.0")},
+    ]
+
+    def fetch_all_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM stock_universe" in s and "WHERE symbol IN" in s:
+            return []  # no index symbols in test universe
+        if "candles_5min" in s:
+            return quotes
+        if "candles_daily" in s:
+            return daily
+        return []
+
+    with patch.object(market_tool, "fetch_all", side_effect=fetch_all_mock):
+        out = market_tool.get_market_overview()
+
+    for key in ("indices", "top_gainers", "top_losers", "most_active", "breadth", "disclaimer"):
+        assert key in out
+    # AAA +5%, BBB -5%, CCC 0% → breadth: 1 advance, 1 decline, 1 unchanged
+    assert out["breadth"] == {"advances": 1, "declines": 1, "unchanged": 1}
+    assert out["top_gainers"][0]["symbol"] == "AAA"
+    assert out["top_losers"][0]["symbol"] == "BBB"
+    assert out["most_active"][0]["symbol"] == "BBB"
+    assert out["indices"] == []
+    assert out["disclaimer"] == DISCLAIMER
+
+
+# --------------------------------------------------------------------------- #
+# compare_stocks (Week 4C)
+# --------------------------------------------------------------------------- #
+
+def _comparison_fetchers(known_syms: set[str]):
+    """Build (fetch_one_mock, fetch_all_mock) that respond for every symbol
+    in ``known_syms`` with deterministic data."""
+    def fetch_one_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM candles_5min" in s:
+            return {"candle_time": _dt.datetime(2026, 4, 30, 15, 25), "close": D("110.0")}
+        if "FROM indicators" in s:
+            return {"candle_time": _dt.datetime(2026, 4, 30),
+                    "rsi_14": D("55.0"), "macd": D("1.0"), "macd_signal": D("0.5"),
+                    "macd_hist": D("0.5"), "adx_14": D("28.0")}
+        if "FROM trend_structure" in s:
+            return {"structure": "UPTREND", "last_swing_type": "HH",
+                    "last_swing_price": D("112.0"), "last_swing_time": _dt.datetime(2026, 4, 25)}
+        if "FROM candle_patterns" in s:
+            return {"candle_time": _dt.datetime(2026, 4, 29),
+                    "pattern_name": "ENGULFING_BULL", "direction": "BULLISH", "strength": 80}
+        return None
+
+    def fetch_all_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM candles_daily" in s:
+            return [
+                {"candle_date": _dt.date(2026, 4, 30) - _dt.timedelta(days=i),
+                 "close": D("110.0") if i == 0 else D("100.0")}
+                for i in range(32)
+            ]
+        return []
+    return fetch_one_mock, fetch_all_mock
+
+
+def test_compare_stocks_three_valid_symbols():
+    one, all_ = _comparison_fetchers({"INFY", "TCS", "HDFCBANK"})
+    with patch.object(compare_tool, "symbol_exists", return_value=True), \
+         patch.object(compare_tool, "fetch_one", side_effect=one), \
+         patch.object(compare_tool, "fetch_all", side_effect=all_):
+        out = compare_tool.compare_stocks(["infy", "tcs", "hdfcbank"], "daily")
+
+    assert out["count"] == 3
+    assert [c["symbol"] for c in out["comparisons"]] == ["INFY", "TCS", "HDFCBANK"]
+    first = out["comparisons"][0]
+    assert first["change_pct"] == pytest.approx(10.0)
+    assert first["indicators"]["rsi_14"] == pytest.approx(55.0)
+    assert first["trend"]["structure"] == "UPTREND"
+    assert first["latest_pattern"]["pattern_name"] == "ENGULFING_BULL"
+    assert out["disclaimer"] == DISCLAIMER
+
+
+def test_compare_stocks_mixed_valid_invalid():
+    one, all_ = _comparison_fetchers({"INFY", "TCS"})
+
+    def exists(sym):
+        return sym in {"INFY", "TCS"}
+
+    with patch.object(compare_tool, "symbol_exists", side_effect=exists), \
+         patch.object(compare_tool, "fetch_one", side_effect=one), \
+         patch.object(compare_tool, "fetch_all", side_effect=all_):
+        out = compare_tool.compare_stocks(["INFY", "BOGUS_X", "TCS"], "daily")
+
+    assert out["count"] == 3
+    err_entry = next(c for c in out["comparisons"] if "error" in c)
+    assert err_entry["symbol"] == "BOGUS_X"
+    assert err_entry["error"] == "Symbol not found"
+    valid_entries = [c for c in out["comparisons"] if "error" not in c]
+    assert len(valid_entries) == 2
+    assert {c["symbol"] for c in valid_entries} == {"INFY", "TCS"}
+
+
+def test_compare_stocks_single_symbol_returns_error():
+    out = compare_tool.compare_stocks(["INFY"], "daily")
+    assert out["error"].startswith("compare_stocks requires at least 2")
+    assert out["disclaimer"] == DISCLAIMER
+
+
+def test_compare_stocks_too_many_symbols_returns_error():
+    out = compare_tool.compare_stocks(["A", "B", "C", "D", "E", "F"], "daily")
+    assert out["error"].endswith("at most 5 symbols")
+    assert out["count"] == 6
+    assert out["disclaimer"] == DISCLAIMER
+
+
+# --------------------------------------------------------------------------- #
+# screen_stocks (Week 4C)
+# --------------------------------------------------------------------------- #
+
+def test_screen_stocks_no_filters_returns_error():
+    out = screener_tool.screen_stocks({})
+    assert out["error"].startswith("At least one filter")
+    assert out["disclaimer"] == DISCLAIMER
+
+    out2 = screener_tool.screen_stocks(None)
+    assert out2["error"].startswith("At least one filter")
+
+
+def test_screen_stocks_rsi_filter_builds_correct_sql():
+    captured: dict = {}
+
+    def fetch_all_mock(sql, params=None):
+        captured["sql"] = " ".join(sql.split())
+        captured["params"] = params
+        return [
+            {"symbol": "INFY", "sector": "IT",
+             "rsi_14": D("65.0"), "adx_14": D("30.0"), "macd_signal": D("0.5")},
+        ]
+
+    with patch.object(screener_tool, "fetch_all", side_effect=fetch_all_mock):
+        out = screener_tool.screen_stocks({"rsi_min": 60, "rsi_max": 70})
+
+    assert "ind.rsi_14 >= %s" in captured["sql"]
+    assert "ind.rsi_14 <= %s" in captured["sql"]
+    # No trend/zone/pattern/volume joins should appear when those filters are off.
+    assert "trend_structure" not in captured["sql"]
+    assert "demand_supply_zones" not in captured["sql"]
+    assert "candle_patterns" not in captured["sql"]
+    # rsi_min, rsi_max, then LIMIT
+    assert captured["params"][:2] == (60.0, 70.0)
+    assert captured["params"][-1] == screener_tool.MAX_RESULTS
+
+    assert out["count"] == 1
+    assert out["matches"][0]["symbol"] == "INFY"
+    assert "rsi>=60" in out["matches"][0]["matched"]
+    assert out["disclaimer"] == DISCLAIMER
+
+
+def test_screen_stocks_multi_filter_combines_clauses():
+    captured: dict = {}
+
+    def fetch_all_mock(sql, params=None):
+        captured["sql"] = " ".join(sql.split())
+        captured["params"] = params
+        return [
+            {"symbol": "TCS", "sector": "IT",
+             "rsi_14": D("62.0"), "adx_14": D("32.0"), "macd_signal": D("0.7"),
+             "trend_structure": "UPTREND", "vol_ratio": D("1.8")},
+        ]
+
+    with patch.object(screener_tool, "fetch_all", side_effect=fetch_all_mock):
+        out = screener_tool.screen_stocks({
+            "rsi_min": 50,
+            "adx_min": 25,
+            "trend": "uptrend",
+            "min_volume_ratio": 1.5,
+            "sector": "IT",
+        })
+
+    sql = captured["sql"]
+    assert "ind.rsi_14 >= %s" in sql
+    assert "ind.adx_14 >= %s" in sql
+    assert "ts.structure = %s" in sql
+    assert "u.sector = %s" in sql
+    assert "today_vol" in sql and "avg20_vol" in sql
+
+    match = out["matches"][0]
+    assert match["trend"] == "UPTREND"
+    assert match["vol_ratio"] == pytest.approx(1.8)
+    reasons = match["matched"]
+    assert "rsi>=50" in reasons
+    assert "adx>=25" in reasons
+    assert "trend=UPTREND" in reasons
+    assert "sector=IT" in reasons
+    assert "vol_ratio>=1.5" in reasons
+
+
+def test_screen_stocks_invalid_trend_returns_error():
+    out = screener_tool.screen_stocks({"trend": "WHATEVER"})
+    assert "trend must be one of" in out["error"]
     assert out["disclaimer"] == DISCLAIMER
