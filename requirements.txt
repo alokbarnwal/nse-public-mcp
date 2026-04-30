@@ -7,5 +7,8 @@ pandas-ta-classic>=0.3.14
 pytz>=2024.1
 requests>=2.32.0
 
+# MCP server (Week 4)
+fastmcp>=2.10.0
+
 # Test-only
 pytest>=8.0.0
