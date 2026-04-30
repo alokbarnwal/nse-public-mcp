@@ -29,6 +29,28 @@ EXPECTED_TABLES = (
     "candles_5min",
     "fetch_log",
     "indicators",
+    # Week 3 — price-action layer
+    "support_resistance",
+    "demand_supply_zones",
+    "candle_patterns",
+    "chart_patterns",
+    "fibonacci_levels",
+    "trend_structure",
+    "breakouts",
+    "gaps",
+    "volume_profile",
+)
+
+_PRICE_ACTION_TABLES = (
+    "support_resistance",
+    "demand_supply_zones",
+    "candle_patterns",
+    "chart_patterns",
+    "fibonacci_levels",
+    "trend_structure",
+    "breakouts",
+    "gaps",
+    "volume_profile",
 )
 
 
@@ -184,6 +206,94 @@ def check_indicator_volumes() -> str:
     return summary
 
 
+_PA_TARGET_ROWS = 50_000  # rough lower bound across all 9 tables post-bulk
+
+
+def check_price_action_volumes() -> str:
+    """Per-table row counts, distinct symbols, latest timestamp + sanity samples.
+
+    Soft-fails (returns a hint string) when totals are below threshold so a
+    fresh deploy can pass this check before the bulk-compute step. Raises only
+    if a sampled row violates an invariant (pivot price > 0,
+    percentile_rank ∈ [0,100], gap_high > gap_low).
+    """
+    from db.connection import fetch_all, fetch_one
+
+    parts: list[str] = []
+    total = 0
+    time_columns = {
+        "support_resistance":  "created_at",
+        "demand_supply_zones": "created_at",
+        "candle_patterns":     "candle_time",
+        "chart_patterns":      "end_time",
+        "fibonacci_levels":    "calculated_at",
+        "trend_structure":     "calculated_at",
+        "breakouts":           "breakout_time",
+        "gaps":                "gap_date",
+        "volume_profile":      "calculated_at",
+    }
+    for tbl in _PRICE_ACTION_TABLES:
+        time_col = time_columns[tbl]
+        row = fetch_one(
+            f"""SELECT COUNT(*) AS rows_n,
+                       COUNT(DISTINCT symbol) AS sym_n,
+                       MAX(`{time_col}`) AS latest
+                  FROM `{tbl}`"""
+        )
+        rows_n = int(row["rows_n"] or 0)
+        sym_n = int(row["sym_n"] or 0)
+        latest = row["latest"]
+        if isinstance(latest, _dt.datetime):
+            latest_str = latest.isoformat(sep=" ")
+        elif isinstance(latest, _dt.date):
+            latest_str = latest.isoformat()
+        else:
+            latest_str = "—"
+        total += rows_n
+        parts.append(f"{tbl}: rows={rows_n:,}, symbols={sym_n}, latest={latest_str}")
+
+    bad: list[str] = []
+
+    pivots = fetch_all(
+        """SELECT level_type, price FROM support_resistance
+            WHERE level_type LIKE 'PIVOT_%' LIMIT 50"""
+    )
+    for r in pivots:
+        try:
+            if float(r["price"]) <= 0:
+                bad.append(f"pivot price <= 0: {r}")
+                break
+        except (TypeError, ValueError):
+            continue
+
+    vp = fetch_all(
+        """SELECT percentile_rank FROM volume_profile
+            WHERE percentile_rank IS NOT NULL LIMIT 50"""
+    )
+    for r in vp:
+        v = float(r["percentile_rank"])
+        if not (0.0 - 1e-6 <= v <= 100.0 + 1e-6):
+            bad.append(f"percentile_rank out of range: {v}")
+            break
+
+    gaps = fetch_all(
+        "SELECT gap_high, gap_low FROM gaps LIMIT 50"
+    )
+    for r in gaps:
+        if float(r["gap_high"]) <= float(r["gap_low"]):
+            bad.append(f"gap_high <= gap_low: {r}")
+            break
+
+    if bad:
+        raise RuntimeError(f"price-action invariant violation: {bad[:5]}")
+
+    flag = "low" if total < _PA_TARGET_ROWS else "ok"
+    summary = f"total={total:,} (target>={_PA_TARGET_ROWS:,}, {flag}) | " + " | ".join(parts)
+    if total < _PA_TARGET_ROWS:
+        return summary + "  [run `python -m price_action.runner --timeframe daily --all-features` if pre-bulk-compute]"
+    return summary
+
+
 CHECKS = (
     ("Environment (.env)",       check_env),
     ("Database connectivity",    check_db_connection),
@@ -192,6 +302,7 @@ CHECKS = (
     ("Candle/log tables read",   check_candle_tables_queryable),
     ("Backfill volumes",         check_backfill_volumes),
     ("Indicator volumes",        check_indicator_volumes),
+    ("Price-action volumes",     check_price_action_volumes),
 )
 
 

@@ -1,7 +1,7 @@
 # nse-public-mcp
 
 Public MCP server providing Indian stock-market analysis (Nifty 500) via yfinance.
-Status: **Week 2 — data layer + technical indicators.** MCP server lands in Week 4.
+Status: **Week 3 — data layer + technical indicators + price action.** MCP server lands in Week 4.
 
 ## Local setup
 
@@ -54,6 +54,7 @@ SQL
 ```bash
 mysql -u nse_writer -p nse_public < db/schema.sql
 mysql -u nse_writer -p nse_public < db/schema_indicators.sql
+mysql -u nse_writer -p nse_public < db/schema_price_action.sql
 ```
 
 ### 4. Install dependencies
@@ -119,6 +120,23 @@ python3 -m indicators.runner --all
 
 Expected runtime: ~30–45 min. Idempotent — safe to re-run if interrupted.
 
+### 8c. Bulk-compute price action (long-running, use screen/tmux)
+
+After indicators are populated, compute price-action features (zones, S/R,
+patterns, breakouts, fibs, gaps, volume profile) for all 500 stocks across
+all 3 timeframes:
+
+```bash
+screen -S price_action
+cd /home/ubuntu/nse-public-mcp
+python3 -m price_action.runner --timeframe daily --all-features
+python3 -m price_action.runner --timeframe 15min --all-features
+python3 -m price_action.runner --timeframe 5min  --all-features
+# Ctrl-A D to detach
+```
+
+Expected runtime: ~60–90 min total. Idempotent — safe to re-run if interrupted.
+
 ### 9. Install crontab
 
 ```bash
@@ -138,10 +156,16 @@ Add:
 20,35,50 9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
 5        16   * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_15min >> logs/indicators_15min.log 2>&1
 2-57/5   9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_indicators_5min  >> logs/indicators_5min.log 2>&1
+
+# nse-public-mcp price-action updaters (each runs after the matching indicator cron)
+35       18   * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_price_action_daily  >> logs/price_action_daily.log 2>&1
+25,55    9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_price_action_15min >> logs/price_action_15min.log 2>&1
+9-54/15  9-15 * * 1-5 cd /home/ubuntu/nse-public-mcp && /usr/bin/python3 -m jobs.cron_price_action_5min  >> logs/price_action_5min.log 2>&1
 ```
 
 > Cron times are server-local. Verify the server is on IST (`timedatectl`) — if not, shift the hour ranges.
 > The 5-min indicator cron is offset to `2-57/5` so it runs ~2 minutes after `cron_5min` and never reads stale candles.
+> The price-action 5-min cron is offset to `9-54/15` (minutes 9, 24, 39, 54) so it runs ~2 minutes after each `cron_indicators_5min` slot.
 
 ### 10. Verification
 
@@ -181,13 +205,14 @@ sudo du -sh /var/lib/mysql/nse_public/
 See [PROJECT.md](PROJECT.md) for architecture and data-flow diagram.
 
 ```
-config/      # settings, stock universe, holiday calendar
-data/        # yfinance fetcher, backfill CLI, shared upsert helpers
-db/          # schema and pooled connection
-indicators/  # technical indicator compute, persist, runner
-jobs/        # cron entrypoints (candles + indicators, per timeframe)
-tests/       # mocked unit tests
-logs/        # gitignored runtime logs
+config/        # settings, stock universe, holiday calendar
+data/          # yfinance fetcher, backfill CLI, shared upsert helpers
+db/            # schema and pooled connection
+indicators/    # technical indicator compute, persist, runner
+price_action/  # zones, patterns, levels, trends — Week 3
+jobs/          # cron entrypoints (candles + indicators + price action, per timeframe)
+tests/         # mocked unit tests
+logs/          # gitignored runtime logs
 ```
 
 ## Operational notes
