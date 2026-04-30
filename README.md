@@ -62,7 +62,7 @@ graph TB
         C[Claude.ai / MCP Client]
     end
 
-    subgraph Server["Oracle VM — 80.225.210.217"]
+    subgraph Server["Production Server"]
         subgraph Protection
             F2B[fail2ban<br/>auto-ban repeat abusers]
             NG[nginx<br/>rate limit 20r/s · conn limit · TLS]
