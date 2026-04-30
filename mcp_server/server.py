@@ -1,6 +1,6 @@
-"""FastMCP server skeleton — Week 4A.
+"""FastMCP server — Week 4A skeleton + Week 4B price-action tools.
 
-Exposes 4 read-only tools and a /health endpoint over streamable-HTTP on
+Exposes 8 read-only tools and a /health endpoint over streamable-HTTP on
 0.0.0.0:8089. Run with::
 
     python3 -m mcp_server.server
@@ -17,10 +17,16 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from mcp_server.tools.fibonacci import get_fibonacci_levels as _get_fibonacci_levels
 from mcp_server.tools.indicators import get_technical_indicators as _get_technical_indicators
 from mcp_server.tools.levels import get_support_resistance as _get_support_resistance
 from mcp_server.tools.ohlc import get_ohlc_data as _get_ohlc_data
+from mcp_server.tools.patterns import (
+    get_candlestick_patterns as _get_candlestick_patterns,
+    get_chart_patterns as _get_chart_patterns,
+)
 from mcp_server.tools.quote import get_stock_quote as _get_stock_quote
+from mcp_server.tools.zones import get_demand_supply_zones as _get_demand_supply_zones
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +58,30 @@ def get_technical_indicators(symbol: str, timeframe: str = "daily") -> dict:
 def get_support_resistance(symbol: str, timeframe: str = "daily") -> dict:
     """Pivot points + historical support/resistance levels, ordered by price desc."""
     return _get_support_resistance(symbol, timeframe)
+
+
+@mcp.tool
+def get_demand_supply_zones(symbol: str, timeframe: str = "daily", status: str = "ACTIVE") -> dict:
+    """Demand/supply zones (DBR/RBR/RBD/DBD) split into demand_zones and supply_zones."""
+    return _get_demand_supply_zones(symbol, timeframe, status)
+
+
+@mcp.tool
+def get_candlestick_patterns(symbol: str, timeframe: str = "daily", limit: int = 20) -> dict:
+    """Recent single-bar candlestick patterns (HAMMER, DOJI, ENGULFING, ...) newest first."""
+    return _get_candlestick_patterns(symbol, timeframe, limit)
+
+
+@mcp.tool
+def get_chart_patterns(symbol: str, timeframe: str = "daily", status: str = "ACTIVE") -> dict:
+    """Multi-bar chart patterns (DOUBLE_TOP, HEAD_AND_SHOULDERS, ...). 'ACTIVE' = PENDING/CONFIRMED."""
+    return _get_chart_patterns(symbol, timeframe, status)
+
+
+@mcp.tool
+def get_fibonacci_levels(symbol: str, timeframe: str = "daily") -> dict:
+    """Latest fibonacci retracement swings (UP/DOWN) with 236/382/500/618/786 levels."""
+    return _get_fibonacci_levels(symbol, timeframe)
 
 
 @mcp.custom_route("/health", methods=["GET"])
