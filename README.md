@@ -1,7 +1,7 @@
 # nse-public-mcp
 
 Public MCP server providing Indian stock-market analysis (Nifty 500) via yfinance.
-Status: **Week 3 — data layer + technical indicators + price action.** MCP server lands in Week 4.
+Status: **Week 4 — 12 MCP tools live, deployed at stockmcp.alokbarnwal.com.**
 
 ## Local setup
 
@@ -221,3 +221,83 @@ logs/          # gitignored runtime logs
 - **Idempotent.** All inserts are `INSERT … ON DUPLICATE KEY UPDATE`. Replaying a cron tick or rerunning backfill is safe.
 - **Holiday calendar** lives in `config/holidays.py`. Update it once a year when NSE publishes the next year's list.
 - **Retention cleanup** runs at the end of `jobs/cron_daily.py`. Daily candles older than 5 y, 15min older than 2 y, 5min older than 6 mo are purged.
+
+## Public Deployment
+
+The MCP server is deployed at **https://stockmcp.alokbarnwal.com** — publicly accessible, read-only.
+
+### DNS (manual — GoDaddy)
+
+Add an **A record** in GoDaddy DNS for `alokbarnwal.com`:
+
+| Type | Name | Value | TTL |
+|------|------|-------|-----|
+| A | stockmcp | 80.225.210.217 | 600 |
+
+Verify propagation:
+
+```bash
+nslookup stockmcp.alokbarnwal.com
+```
+
+### SSL certificate (manual — after DNS propagates)
+
+```bash
+sudo certbot --nginx -d stockmcp.alokbarnwal.com
+```
+
+Certbot auto-renews via its systemd timer. Verify:
+
+```bash
+sudo certbot certificates
+```
+
+### Systemd service management
+
+```bash
+# Status
+sudo systemctl status nse-public-mcp
+
+# Restart
+sudo systemctl restart nse-public-mcp
+
+# View logs (last 100 lines, follow)
+sudo journalctl -u nse-public-mcp -n 100 -f
+
+# Disable/enable auto-start
+sudo systemctl disable nse-public-mcp
+sudo systemctl enable nse-public-mcp
+```
+
+### Rate limiting
+
+Nginx enforces **20 requests/second per IP** with a burst of 40 (nodelay). Excess requests receive HTTP **429 Too Many Requests**.
+
+### Troubleshooting
+
+```bash
+# MCP server logs
+sudo journalctl -u nse-public-mcp --since "1 hour ago"
+
+# Nginx error log
+sudo tail -100 /var/log/nginx/error.log
+
+# Nginx access log (filtered to stockmcp)
+sudo grep stockmcp /var/log/nginx/access.log | tail -50
+
+# Test locally (bypasses nginx)
+curl http://localhost:8089/health
+
+# Test OAuth discovery
+curl http://localhost:8089/.well-known/oauth-protected-resource
+
+# Reload nginx after config changes
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### Claude.ai connector setup
+
+1. Go to **Settings → Connectors → Add custom MCP connector**
+2. Name: `NSE Public MCP`
+3. URL: `https://stockmcp.alokbarnwal.com/mcp`
+
