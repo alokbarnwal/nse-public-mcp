@@ -1,9 +1,11 @@
 # nse-public-mcp — Architecture
 
 A public MCP server providing Indian stock-market analysis (Nifty 500) over yfinance.
-Week 1 covers the data foundation only; the MCP server itself ships in Week 4.
+12 read-only tools served via FastMCP at `https://stockmcp.alokbarnwal.com/mcp`.
 
 ## Components
+
+### Data Ingestion Pipeline
 
 ```
                     ┌────────────────────────┐
@@ -31,14 +33,42 @@ Week 1 covers the data foundation only; the MCP server itself ships in Week 4.
                         │ db/connection.py │  (pooled, parameterized)
                         └────────┬─────────┘
                                  │
-                        ┌────────▼─────────┐
-                        │  MySQL: nse_public
-                        │  - stock_universe
-                        │  - candles_daily
-                        │  - candles_15min
-                        │  - candles_5min
-                        │  - fetch_log
-                        └──────────────────┘
+                        ┌────────▼──────────────┐
+                        │  MySQL: nse_public    │
+                        │  - stock_universe     │
+                        │  - candles_daily/15m/5m│
+                        │  - indicators         │
+                        │  - price_action_*     │
+                        │  - fetch_log          │
+                        └───────────────────────┘
+```
+
+### MCP Serving Pipeline
+
+```
+┌──────────────────┐
+│ Claude.ai / MCP  │
+│ Client           │
+└────────┬─────────┘
+         │ HTTPS POST /mcp
+┌────────▼─────────┐
+│ nginx            │  rate limit 20r/s · conn limit 10
+│ + fail2ban       │  auto-ban repeat abusers
+└────────┬─────────┘
+         │ proxy_pass :8089
+┌────────▼─────────┐
+│ FastMCP Server   │  12 tools · OAuth discovery stubs
+└────────┬─────────┘
+         │
+┌────────▼─────────┐
+│ mcp_server/tools │  quote · ohlc · indicators · levels
+│                  │  zones · patterns · fibonacci · volume
+│                  │  market · compare · screener
+└────────┬─────────┘
+         │ read-only SQL
+┌────────▼─────────┐
+│ MySQL: nse_public│
+└──────────────────┘
 ```
 
 ## Retention policy

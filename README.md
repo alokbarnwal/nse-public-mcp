@@ -1,32 +1,125 @@
-# nse-public-mcp
+# Indian NSE Stock Insights 🇮🇳📈
 
-Public MCP server providing Indian stock-market analysis (Nifty 500) via yfinance.
-Status: **Week 4 — 12 MCP tools live, deployed at stockmcp.alokbarnwal.com.**
+Public MCP server for Indian stock market analysis — **Nifty 500 universe**, **12 tools**, **3 timeframes**.
 
-## Local setup
+Built with [FastMCP](https://github.com/jlowin/fastmcp) · Data from [yfinance](https://github.com/ranaroussi/yfinance) · Hosted at `stockmcp.alokbarnwal.com`
 
-```bash
-git clone https://github.com/alokbarnwal/nse-public-mcp.git
-cd nse-public-mcp
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env                # then edit DB_PASSWORD etc.
+> **Educational only. Not investment advice.** See [DISCLAIMER.md](DISCLAIMER.md).
+
+---
+
+## Quick Connect — 30 Seconds
+
+**Claude.ai** → Settings → Connectors → Add custom MCP connector:
+
+```
+Name: Indian NSE Stock Insights
+URL:  https://stockmcp.alokbarnwal.com/mcp
 ```
 
-Run tests:
+That's it. Start asking questions about Indian stocks.
 
-```bash
-python -m pytest tests/ -q
+---
+
+## 12 Tools
+
+| # | Tool | Parameters | What it returns |
+|---|------|-----------|-----------------|
+| 1 | `get_stock_quote` | `symbol` | Last close, prev close, change %, day H/L, volume |
+| 2 | `get_ohlc_data` | `symbol`, `timeframe?`, `limit?` | OHLCV candles (up to 500, newest first) |
+| 3 | `get_technical_indicators` | `symbol`, `timeframe?` | EMAs, SMAs, RSI, MACD, Bollinger, ADX, Stoch, ATR, OBV, VWAP |
+| 4 | `get_support_resistance` | `symbol`, `timeframe?` | Pivot points + historical S/R levels |
+| 5 | `get_demand_supply_zones` | `symbol`, `timeframe?`, `status?` | Demand/supply zones (DBR/RBR/RBD/DBD) |
+| 6 | `get_candlestick_patterns` | `symbol`, `timeframe?`, `limit?` | HAMMER, DOJI, ENGULFING, etc. |
+| 7 | `get_chart_patterns` | `symbol`, `timeframe?`, `status?` | DOUBLE_TOP, HEAD_AND_SHOULDERS, etc. |
+| 8 | `get_fibonacci_levels` | `symbol`, `timeframe?` | Retracement swings (UP/DOWN) with fib levels |
+| 9 | `get_volume_analysis` | `symbol` | 5min hotspots, OBV trend, volume ratio |
+| 10 | `get_market_overview` | *(none)* | Indices, top gainers/losers, most active, breadth |
+| 11 | `compare_stocks` | `symbols` (2-5) , `timeframe?` | Side-by-side: quote, RSI/MACD/ADX, trend, 30d return |
+| 12 | `screen_stocks` | `filters` | Filter by RSI, ADX, trend, pattern, sector, etc. |
+
+`timeframe` defaults to `daily`. Options: `daily`, `15min`, `5min`.
+
+---
+
+## Example Prompts
+
+Try these in Claude.ai after connecting:
+
+- *"RELIANCE ka technical analysis do — RSI, MACD, aur support/resistance levels batao"*
+- *"Show me Nifty 500 stocks with RSI below 30 and ADX above 25"*
+- *"Compare TCS, INFY, and WIPRO — which one has the best setup right now?"*
+- *"What does the overall market look like today? Show me top gainers and losers"*
+- *"HDFC Bank ke demand and supply zones dikhao on the 15-minute chart"*
+
+---
+
+## Architecture
+
+```mermaid
+graph TB
+    subgraph Internet
+        C[Claude.ai / MCP Client]
+    end
+
+    subgraph Server["Oracle VM — 80.225.210.217"]
+        subgraph Protection
+            F2B[fail2ban<br/>auto-ban repeat abusers]
+            NG[nginx<br/>rate limit 20r/s · conn limit · TLS]
+        end
+
+        subgraph Application
+            MCP["FastMCP Server<br/>port 8089 · 12 tools"]
+            TOOLS["Tool Modules<br/>quote · ohlc · indicators<br/>levels · zones · patterns<br/>fibonacci · volume · market<br/>compare · screener"]
+        end
+
+        subgraph Data
+            DB[(MySQL: nse_public<br/>500 stocks × 3 timeframes)]
+            CRON[Cron Jobs<br/>5min · 15min · daily]
+        end
+    end
+
+    subgraph External
+        YF[Yahoo Finance<br/>yfinance API]
+    end
+
+    C -->|HTTPS POST /mcp| NG
+    NG -->|proxy_pass| MCP
+    MCP --> TOOLS
+    TOOLS -->|read-only queries| DB
+    YF -->|OHLCV data| CRON
+    CRON -->|upsert| DB
+    F2B -.->|monitors| NG
 ```
 
-Smoke-test the fetcher (requires internet):
+---
 
-```bash
-python -c "from data.fetcher import fetch_daily; print(fetch_daily('RELIANCE').tail())"
-```
+## Data Coverage
 
-## Server deployment runbook (Oracle VM)
+| Timeframe | Retention | Update Frequency | Stocks |
+|-----------|-----------|-----------------|--------|
+| Daily | 5 years | EOD (18:00 IST) | 500 |
+| 15-minute | 2 years | Every 15 min (market hours) | 500 |
+| 5-minute | 6 months | Every 5 min (market hours) | 500 |
+
+Market hours: 09:15–15:30 IST, Monday–Friday (excluding NSE holidays).
+
+---
+
+## Rate Limits
+
+| Layer | Limit | Action |
+|-------|-------|--------|
+| nginx | 20 requests/sec per IP (burst 40) | HTTP 429 |
+| nginx | 10 simultaneous connections per IP | HTTP 429 |
+| fail2ban | 5× rate-limit violations in 2 min | IP banned for 1 hour |
+
+---
+
+## Self-Hosting
+
+<details>
+<summary><strong>Click to expand — full deployment runbook</strong></summary>
 
 > Runs on `/home/ubuntu/nse-public-mcp/` — completely isolated from `/home/ubuntu/swingtrader/`.
 
@@ -200,6 +293,31 @@ DB size on disk:
 sudo du -sh /var/lib/mysql/nse_public/
 ```
 
+</details>
+
+---
+
+## Service Management
+
+```bash
+# Server status
+sudo systemctl status nse-public-mcp
+
+# Restart
+sudo systemctl restart nse-public-mcp
+
+# Logs
+sudo journalctl -u nse-public-mcp -n 100 -f
+
+# nginx
+sudo nginx -t && sudo systemctl reload nginx
+
+# fail2ban
+sudo fail2ban-client status nginx-mcp-ratelimit
+```
+
+---
+
 ## Layout
 
 See [PROJECT.md](PROJECT.md) for architecture and data-flow diagram.
@@ -209,95 +327,28 @@ config/        # settings, stock universe, holiday calendar
 data/          # yfinance fetcher, backfill CLI, shared upsert helpers
 db/            # schema and pooled connection
 indicators/    # technical indicator compute, persist, runner
-price_action/  # zones, patterns, levels, trends — Week 3
-jobs/          # cron entrypoints (candles + indicators + price action, per timeframe)
-tests/         # mocked unit tests
-logs/          # gitignored runtime logs
+price_action/  # zones, patterns, levels, trends
+mcp_server/    # FastMCP server + 12 tool modules
+jobs/          # cron entrypoints (candles + indicators + price action)
+deploy/        # systemd service, nginx config, fail2ban rules
+tests/         # mocked unit tests (82 tests)
 ```
 
-## Operational notes
+---
+
+## Operational Notes
 
 - **Be respectful to Yahoo Finance.** The fetcher sleeps 1–3 s between requests and retries with backoff. Don't reduce these.
 - **Idempotent.** All inserts are `INSERT … ON DUPLICATE KEY UPDATE`. Replaying a cron tick or rerunning backfill is safe.
 - **Holiday calendar** lives in `config/holidays.py`. Update it once a year when NSE publishes the next year's list.
 - **Retention cleanup** runs at the end of `jobs/cron_daily.py`. Daily candles older than 5 y, 15min older than 2 y, 5min older than 6 mo are purged.
 
-## Public Deployment
+---
 
-The MCP server is deployed at **https://stockmcp.alokbarnwal.com** — publicly accessible, read-only.
+## License
 
-### DNS (manual — GoDaddy)
+[MIT](LICENSE) — free to use, modify, and distribute.
 
-Add an **A record** in GoDaddy DNS for `alokbarnwal.com`:
+## Disclaimer
 
-| Type | Name | Value | TTL |
-|------|------|-------|-----|
-| A | stockmcp | 80.225.210.217 | 600 |
-
-Verify propagation:
-
-```bash
-nslookup stockmcp.alokbarnwal.com
-```
-
-### SSL certificate (manual — after DNS propagates)
-
-```bash
-sudo certbot --nginx -d stockmcp.alokbarnwal.com
-```
-
-Certbot auto-renews via its systemd timer. Verify:
-
-```bash
-sudo certbot certificates
-```
-
-### Systemd service management
-
-```bash
-# Status
-sudo systemctl status nse-public-mcp
-
-# Restart
-sudo systemctl restart nse-public-mcp
-
-# View logs (last 100 lines, follow)
-sudo journalctl -u nse-public-mcp -n 100 -f
-
-# Disable/enable auto-start
-sudo systemctl disable nse-public-mcp
-sudo systemctl enable nse-public-mcp
-```
-
-### Rate limiting
-
-Nginx enforces **20 requests/second per IP** with a burst of 40 (nodelay). Excess requests receive HTTP **429 Too Many Requests**.
-
-### Troubleshooting
-
-```bash
-# MCP server logs
-sudo journalctl -u nse-public-mcp --since "1 hour ago"
-
-# Nginx error log
-sudo tail -100 /var/log/nginx/error.log
-
-# Nginx access log (filtered to stockmcp)
-sudo grep stockmcp /var/log/nginx/access.log | tail -50
-
-# Test locally (bypasses nginx)
-curl http://localhost:8089/health
-
-# Test OAuth discovery
-curl http://localhost:8089/.well-known/oauth-protected-resource
-
-# Reload nginx after config changes
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-### Claude.ai connector setup
-
-1. Go to **Settings → Connectors → Add custom MCP connector**
-2. Name: `NSE Public MCP`
-3. URL: `https://stockmcp.alokbarnwal.com/mcp`
-
+This project is for **educational and informational purposes only**. Not investment advice. See [DISCLAIMER.md](DISCLAIMER.md).
