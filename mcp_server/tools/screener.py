@@ -90,18 +90,24 @@ def screen_stocks(filters: dict | None = None) -> dict:
     if adx_min is not None:
         wheres.append("ind.adx_14 >= %s"); params.append(float(adx_min))
 
+    # Cross-collation note: stock_universe.symbol and stock_universe.sector are
+    # utf8mb4_unicode_ci, but trend_structure / demand_supply_zones /
+    # candle_patterns are utf8mb4_0900_ai_ci. We force u.symbol's expression to
+    # 0900_ai_ci on each cross-table JOIN so MySQL doesn't reject the implicit
+    # mix; sector params get the inverse COLLATE for the same reason.
     trend_norm = None
     if trend:
         trend_norm = str(trend).upper()
         joins.append(
             "LEFT JOIN trend_structure ts "
-            "ON ts.symbol = u.symbol AND ts.timeframe = 'daily'"
+            "ON ts.symbol = u.symbol COLLATE utf8mb4_0900_ai_ci "
+            "AND ts.timeframe = 'daily'"
         )
         wheres.append("ts.structure = %s"); params.append(trend_norm)
         select_extra.append("ts.structure AS trend_structure")
 
     if sector:
-        wheres.append("u.sector = %s"); params.append(sector)
+        wheres.append("u.sector = %s COLLATE utf8mb4_unicode_ci"); params.append(sector)
 
     if near_demand_zone:
         joins.append(
@@ -116,7 +122,7 @@ def screen_stocks(filters: dict | None = None) -> dict:
                  ) cm ON c.symbol = cm.symbol AND c.candle_time = cm.mt
             ) lp ON lp.symbol = u.symbol
             JOIN demand_supply_zones dz
-              ON dz.symbol = u.symbol
+              ON dz.symbol = u.symbol COLLATE utf8mb4_0900_ai_ci
              AND dz.timeframe = 'daily'
              AND dz.zone_type = 'DEMAND'
              AND dz.status = 'ACTIVE'
@@ -139,7 +145,7 @@ def screen_stocks(filters: dict | None = None) -> dict:
                       FROM candle_patterns
                      WHERE timeframe = 'daily'
                 ) cpr
-                WHERE cpr.symbol = u.symbol
+                WHERE cpr.symbol = u.symbol COLLATE utf8mb4_0900_ai_ci
                   AND cpr.pattern_name = %s
                   AND cpr.rn <= 5
             )
