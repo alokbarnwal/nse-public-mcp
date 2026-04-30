@@ -548,3 +548,76 @@ def test_upsert_handles_nan_in_input_dict():
             assert not math.isnan(cell)
     # level_618 specifically must be None.
     assert None in persisted
+
+
+# --------------------------------------------------------------------------- #
+# 16. Runner filters out features whose valid_timeframes don't include the run tf
+# --------------------------------------------------------------------------- #
+
+def test_runner_features_subset_skips_invalid_timeframes():
+    """At timeframe='5min', the 'gaps' feature must be filtered out (it's
+    daily-only). 'candle_patterns' must run. fetch_log gets exactly one row."""
+    from price_action import compute as compute_mod
+    from price_action import runner as runner_mod
+
+    df_5min = pd.DataFrame(
+        {"open": [100.0] * 100, "high": [101.0] * 100, "low": [99.0] * 100,
+         "close": [100.0] * 100, "volume": [1000] * 100},
+        index=pd.date_range("2024-01-01 09:15", periods=100, freq="5min"),
+    )
+
+    compute_gaps_calls: list = []
+    compute_candle_calls: list = []
+
+    def fake_fetch_candles(sym, tf, limit=400):
+        return df_5min
+
+    def fake_compute_gaps(*a, **kw):
+        compute_gaps_calls.append((a, kw))
+        return []
+
+    def fake_compute_candle_patterns(df, **kw):
+        compute_candle_calls.append(kw)
+        return []
+
+    fetch_logs: list[dict] = []
+
+    def fake_write_fetch_log(**kw):
+        fetch_logs.append(kw)
+
+    from contextlib import ExitStack
+
+    from price_action import persist as persist_mod
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(runner_mod, "fetch_candles",
+                                         side_effect=fake_fetch_candles))
+        stack.enter_context(patch.object(runner_mod, "write_fetch_log",
+                                         side_effect=fake_write_fetch_log))
+        stack.enter_context(patch.object(compute_mod, "compute_gaps",
+                                         side_effect=fake_compute_gaps))
+        stack.enter_context(patch.object(compute_mod, "compute_candle_patterns",
+                                         side_effect=fake_compute_candle_patterns))
+        # Mock persist so the runner never reaches MySQL.
+        stack.enter_context(patch.object(persist_mod, "upsert_candle_patterns",
+                                         return_value=0))
+        stack.enter_context(patch.object(persist_mod, "prune_candle_patterns",
+                                         return_value=0))
+        rc = runner_mod.run(
+            timeframe="5min",
+            features=["gaps", "candle_patterns"],
+            symbol="RELIANCE",
+        )
+
+    # 'gaps' valid_timeframes={'daily'} — filtered out at 5min, never invoked.
+    assert compute_gaps_calls == []
+    # 'candle_patterns' invoked exactly once for the one symbol.
+    assert len(compute_candle_calls) == 1
+    # Single fetch_log row, succeeded == 1 (one symbol, no failures).
+    assert len(fetch_logs) == 1
+    assert fetch_logs[0]["succeeded"] == 1
+    assert fetch_logs[0]["attempted"] == 1
+    assert fetch_logs[0]["failed"] == 0
+    assert fetch_logs[0]["timeframe"] == "5min"
+    assert fetch_logs[0]["job_type"] == "price_action"
+    assert rc == 0
