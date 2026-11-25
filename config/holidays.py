@@ -62,8 +62,10 @@ NSE_HOLIDAYS_2026: dict[_dt.date, str] = {
     _dt.date(2026, 10, 2): "Mahatma Gandhi Jayanti",
     _dt.date(2026, 10, 19): "Dussehra [verify]",
     # 2026-11-08 (Diwali) falls on Sunday — already non-trading.
-    _dt.date(2026, 11, 9):  "Diwali Balipratipada [verify]",
-    _dt.date(2026, 11, 24): "Guru Nanak Jayanti [verify]",
+    # NSE circular: Balipratipada is Tue 10 Nov 2026. 9 Nov was a full
+    # trading session (NSE bhavcopy has a 9 Nov file, none for 10 Nov).
+    _dt.date(2026, 11, 10): "Diwali Balipratipada",
+    _dt.date(2026, 11, 24): "Prakash Gurpurb Sri Guru Nanak Dev",
     _dt.date(2026, 12, 25): "Christmas",
 }
 
