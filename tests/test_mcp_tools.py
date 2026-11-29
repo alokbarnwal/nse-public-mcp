@@ -679,3 +679,106 @@ def test_screen_stocks_invalid_trend_returns_error():
     out = screener_tool.screen_stocks({"trend": "WHATEVER"})
     assert "trend must be one of" in out["error"]
     assert out["disclaimer"] == DISCLAIMER
+
+
+# --------------------------------------------------------------------------- #
+# Fallback to daily candles when intraday data is missing or stale
+# --------------------------------------------------------------------------- #
+
+_DAILY_TWO = [
+    {"candle_date": _dt.date(2026, 11, 23), "high": D("1390.0"), "low": D("1346.9"),
+     "close": D("1351.0"), "volume": 15_392_522},
+    {"candle_date": _dt.date(2026, 11, 20), "high": D("1383.0"), "low": D("1356.1"),
+     "close": D("1377.5"), "volume": 13_167_730},
+]
+
+
+def _quote_mocks(last_5min):
+    def fetch_one_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM candles_5min" in s and "LIMIT 1" in s:
+            return last_5min
+        if "MAX(high)" in s:
+            raise AssertionError("intraday aggregate must not run on daily fallback")
+        return None
+
+    def fetch_all_mock(sql, params=None):
+        s = " ".join(sql.split())
+        if "FROM candles_daily" in s:
+            return _DAILY_TWO
+        return []
+    return fetch_one_mock, fetch_all_mock
+
+
+@pytest.mark.parametrize("last_5min", [
+    None,  # 5min table empty for this symbol
+    {"candle_time": _dt.datetime(2026, 10, 16, 15, 25), "open": D("1209.5"),
+     "high": D("1211.2"), "low": D("1209.5"), "close": D("1211.2"), "volume": 449},
+])
+def test_quote_falls_back_to_daily_when_intraday_missing_or_stale(last_5min):
+    one, all_ = _quote_mocks(last_5min)
+    with patch.object(quote_tool, "symbol_exists", return_value=True), \
+         patch.object(quote_tool, "fetch_one", side_effect=one), \
+         patch.object(quote_tool, "fetch_all", side_effect=all_):
+        out = quote_tool.get_stock_quote("RELIANCE")
+
+    assert "error" not in out
+    assert out["source"] == "daily"
+    assert out["last_price"] == pytest.approx(1351.0)
+    assert out["prev_close"] == pytest.approx(1377.5)
+    assert out["change_pct"] == pytest.approx((1351.0 - 1377.5) / 1377.5 * 100, rel=1e-4)
+    assert out["day_high"] == pytest.approx(1390.0)
+    assert out["volume"] == 15_392_522
+    assert out["as_of"] == "2026-11-23"
+
+
+def test_quote_no_intraday_and_no_daily_returns_error():
+    def none_one(sql, params=None):
+        return None
+
+    with patch.object(quote_tool, "symbol_exists", return_value=True), \
+         patch.object(quote_tool, "fetch_one", side_effect=none_one), \
+         patch.object(quote_tool, "fetch_all", return_value=[]):
+        out = quote_tool.get_stock_quote("RELIANCE")
+    assert out["error"] == "No data available"
+
+
+def test_compare_stocks_falls_back_to_daily_when_5min_empty():
+    one, all_ = _comparison_fetchers({"INFY", "TCS"})
+
+    def one_no_5min(sql, params=None):
+        if "FROM candles_5min" in " ".join(sql.split()):
+            return None
+        return one(sql, params)
+
+    with patch.object(compare_tool, "symbol_exists", return_value=True), \
+         patch.object(compare_tool, "fetch_one", side_effect=one_no_5min), \
+         patch.object(compare_tool, "fetch_all", side_effect=all_):
+        out = compare_tool.compare_stocks(["INFY", "TCS"], "daily")
+
+    first = out["comparisons"][0]
+    # Daily mock: newest close 110, every older close 100.
+    assert first["price_source"] == "daily"
+    assert first["last_price"] == pytest.approx(110.0)
+    assert first["prev_close"] == pytest.approx(100.0)
+    assert first["change_pct"] == pytest.approx(10.0)
+    assert first["return_30d_pct"] == pytest.approx(10.0)
+
+
+def test_compare_stocks_falls_back_to_daily_when_5min_stale():
+    one, all_ = _comparison_fetchers({"INFY", "TCS"})
+
+    def one_stale_5min(sql, params=None):
+        if "FROM candles_5min" in " ".join(sql.split()):
+            return {"candle_time": _dt.datetime(2026, 4, 1, 15, 25), "close": D("90.0")}
+        return one(sql, params)
+
+    with patch.object(compare_tool, "symbol_exists", return_value=True), \
+         patch.object(compare_tool, "fetch_one", side_effect=one_stale_5min), \
+         patch.object(compare_tool, "fetch_all", side_effect=all_):
+        out = compare_tool.compare_stocks(["INFY", "TCS"], "daily")
+
+    first = out["comparisons"][0]
+    assert first["price_source"] == "daily"
+    assert first["last_price"] == pytest.approx(110.0)
+    assert first["change_pct"] == pytest.approx(10.0)

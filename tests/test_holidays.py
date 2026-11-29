@@ -77,3 +77,14 @@ def test_market_closed_on_holiday():
     ist = pytz.timezone("Asia/Kolkata")
     dt = ist.localize(_dt.datetime(2026, 1, 26, 11, 0))
     assert is_market_open(dt) is False
+
+
+def test_2026_diwali_balipratipada_is_10_november():
+    """NSE 2026 calendar: 10 Nov is the holiday. 9 Nov was a trading session."""
+    import datetime as _d
+
+    from config.holidays import is_trading_day
+
+    assert is_trading_day(_d.date(2026, 11, 9))
+    assert not is_trading_day(_d.date(2026, 11, 10))
+    assert not is_trading_day(_d.date(2026, 11, 24))

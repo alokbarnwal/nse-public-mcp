@@ -30,7 +30,7 @@ from tqdm import tqdm
 
 from config.settings import STOCK_LIMIT
 from data.updater import active_symbols, write_fetch_log
-from indicators.persist import fetch_candles, recent_symbols
+from indicators.persist import fetch_candles
 from price_action import compute as _compute
 from price_action import persist as _persist
 
@@ -195,7 +195,9 @@ def _resolve_symbols(timeframe: str, *, only_symbol: str | None,
     if only_symbol:
         return [only_symbol]
     if recent:
-        return recent_symbols(timeframe)
+        # Watermark is the last price-action run, not the indicator rows.
+        # See price_action.persist.due_symbols for why.
+        return _persist.due_symbols(timeframe)
     universe = [sym for sym, _yf in active_symbols()]
     if STOCK_LIMIT:
         universe = universe[:STOCK_LIMIT]
@@ -344,7 +346,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--symbol",
                    help="Process only this NSE symbol (e.g. RELIANCE).")
     p.add_argument("--recent", action="store_true",
-                   help="Only process stocks whose candles are newer than their indicators.")
+                   help="Only process stocks whose candles are newer than their last price-action run.")
     grp = p.add_mutually_exclusive_group(required=True)
     grp.add_argument("--all-features", dest="all_features", action="store_true",
                      help="Run every feature valid for this timeframe.")

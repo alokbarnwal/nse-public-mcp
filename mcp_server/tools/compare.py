@@ -67,10 +67,26 @@ def _fetch_one_comparison(sym: str, timeframe: str) -> dict:
     last_time = latest_5min["candle_time"] if latest_5min else None
     last_date = last_time.date() if last_time and hasattr(last_time, "date") else None
 
+    # Fall back to the newest daily candle when the 5min table has no row for
+    # this symbol, or its newest bar is older than the newest daily candle.
+    # Without this, last_price, change_pct and return_30d_pct all come back
+    # null while prev_close silently holds the latest close.
+    price_source = "5min"
+    if daily and (last_price is None
+                  or last_date is None
+                  or last_date < daily[0]["candle_date"]):
+        last_price = float(daily[0]["close"])
+        last_date = daily[0]["candle_date"]
+        price_source = "daily"
+    elif last_price is None:
+        price_source = None
+
     prev_close: float | None = None
     if daily:
         if last_date and daily[0]["candle_date"] == last_date and len(daily) >= 2:
             prev_close = float(daily[1]["close"])
+        elif last_date and daily[0]["candle_date"] == last_date:
+            prev_close = None
         else:
             prev_close = float(daily[0]["close"])
 
@@ -91,6 +107,7 @@ def _fetch_one_comparison(sym: str, timeframe: str) -> dict:
         "prev_close": prev_close,
         "change_pct": change_pct,
         "return_30d_pct": return_30d_pct,
+        "price_source": price_source,
         "indicators": {
             "rsi_14":      to_jsonable(ind["rsi_14"])      if ind else None,
             "macd":        to_jsonable(ind["macd"])        if ind else None,

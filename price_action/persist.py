@@ -19,7 +19,8 @@ import datetime as _dt
 import logging
 from typing import Any
 
-from db.connection import bulk_upsert, execute, get_cursor
+from data.updater import TIMEFRAME_TABLE, TIMEFRAME_TIME_COLUMN
+from db.connection import bulk_upsert, execute, fetch_all, get_cursor
 # Reuse the NaN→None coercion from indicators (mysql-connector chokes on NaN).
 from indicators.persist import _to_bigint_or_none, _to_decimal_or_none
 
@@ -414,3 +415,48 @@ def upsert_volume_profile(symbol: str, tf: str, rows: list[dict]) -> int:
         rows=tuples,
         update_columns=_VP_UPDATE,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Incremental selection for the price-action crons
+# --------------------------------------------------------------------------- #
+
+def due_symbols(timeframe: str) -> list[str]:
+    """Return active symbols whose candles are newer than their last
+    price-action run for ``timeframe``.
+
+    ``trend_structure`` is written for every symbol on every successful run,
+    so its ``calculated_at`` is the price-action watermark. A symbol with no
+    ``trend_structure`` row is always due, so a failed run heals itself.
+
+    This replaces ``indicators.persist.recent_symbols`` for price action.
+    That helper compares candles with *indicator* rows. The indicator cron
+    runs five minutes before the price-action cron and catches indicators
+    up first, so it returned an empty list and price action never ran.
+    """
+    if timeframe not in TIMEFRAME_TABLE:
+        raise ValueError(f"unknown timeframe: {timeframe!r}")
+
+    table = TIMEFRAME_TABLE[timeframe]
+    time_col = TIMEFRAME_TIME_COLUMN[timeframe]
+
+    sql = f"""
+        SELECT su.symbol
+          FROM stock_universe su
+          JOIN (
+                SELECT symbol, MAX(`{time_col}`) AS max_candle
+                  FROM `{table}`
+                 GROUP BY symbol
+          ) c ON c.symbol = su.symbol
+          LEFT JOIN (
+                SELECT symbol, MAX(calculated_at) AS last_run
+                  FROM trend_structure
+                 WHERE timeframe = %s
+                 GROUP BY symbol
+          ) p ON p.symbol = su.symbol
+         WHERE su.is_active = TRUE
+           AND (p.last_run IS NULL OR c.max_candle > p.last_run)
+         ORDER BY su.symbol
+    """
+    rows = fetch_all(sql, (timeframe,), dictionary=False)
+    return [r[0] for r in rows]

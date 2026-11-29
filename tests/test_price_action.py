@@ -621,3 +621,58 @@ def test_runner_features_subset_skips_invalid_timeframes():
     assert fetch_logs[0]["timeframe"] == "5min"
     assert fetch_logs[0]["job_type"] == "price_action"
     assert rc == 0
+
+
+# --------------------------------------------------------------------------- #
+# Incremental selection: price action must not depend on indicator freshness
+# --------------------------------------------------------------------------- #
+
+def test_runner_recent_uses_price_action_watermark_not_indicators():
+    """Regression: cron_price_action_* runs after cron_indicators_*, which
+    has already caught indicators up to the newest candle. Selecting on
+    indicator freshness always returned [] and price action never ran.
+    """
+    from unittest.mock import patch as _patch
+
+    from price_action import persist as _pa_persist
+    from price_action import runner as _runner
+
+    with _patch.object(_pa_persist, "due_symbols", return_value=["RELIANCE"]) as due:
+        out = _runner._resolve_symbols("daily", only_symbol=None, recent=True)
+
+    due.assert_called_once_with("daily")
+    assert out == ["RELIANCE"]
+    assert not hasattr(_runner, "recent_symbols"), \
+        "runner must not import the indicator-based recent_symbols"
+
+
+def test_due_symbols_sql_reads_trend_structure_watermark():
+    from unittest.mock import patch as _patch
+
+    from price_action import persist as _pa_persist
+
+    captured = {}
+
+    def fake_fetch_all(sql, params=None, dictionary=True):
+        captured["sql"] = " ".join(sql.split())
+        captured["params"] = params
+        return [("INFY",), ("TCS",)]
+
+    with _patch.object(_pa_persist, "fetch_all", side_effect=fake_fetch_all):
+        out = _pa_persist.due_symbols("daily")
+
+    assert out == ["INFY", "TCS"]
+    assert "FROM trend_structure" in captured["sql"]
+    assert "MAX(calculated_at)" in captured["sql"]
+    assert "FROM indicators" not in captured["sql"]
+    assert "FROM `candles_daily`" in captured["sql"]
+    assert captured["params"] == ("daily",)
+
+
+def test_due_symbols_rejects_unknown_timeframe():
+    import pytest as _pytest
+
+    from price_action import persist as _pa_persist
+
+    with _pytest.raises(ValueError):
+        _pa_persist.due_symbols("weekly")
